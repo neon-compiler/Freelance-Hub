@@ -1,0 +1,474 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isCurrency(val) {
+      return val is string && val.size() == 3 && val.matches('^[A-Z]{3}$');
+    }
+
+    function isDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isNum(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function clientExists(userId, clientId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/clients/$(clientId)) ||
+             existsAfter(/databases/$(database)/documents/users/$(userId)/clients/$(clientId));
+    }
+
+    function projectExists(userId, projectId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)) ||
+             existsAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+    }
+
+    function proposalExists(userId, proposalId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/proposals/$(proposalId)) ||
+             existsAfter(/databases/$(database)/documents/users/$(userId)/proposals/$(proposalId));
+    }
+
+    function invoiceExists(userId, invoiceId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/invoices/$(invoiceId)) ||
+             existsAfter(/databases/$(database)/documents/users/$(userId)/invoices/$(invoiceId));
+    }
+
+    // Entity Validators (Never access existing() or diff() inside validators)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'studioName', 'defaultCurrency', 'defaultTaxRate', 'invoicePrefix', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'photoUrl', 'studioName', 'studioEmail', 'studioPhone', 'studioAddress', 'taxId', 'logoDataUrl', 'defaultCurrency', 'defaultTaxRate', 'invoicePrefix', 'defaultTerms', 'sampleDataLoaded', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isStr(data.email, 3, 200)
+        && isStr(data.fullName, 1, 120)
+        && isStr(data.studioName, 1, 120)
+        && isCurrency(data.defaultCurrency)
+        && isNum(data.defaultTaxRate, 0, 100)
+        && isStr(data.invoicePrefix, 1, 16)
+        && (!('photoUrl' in data) || isStr(data.photoUrl, 0, 1000))
+        && (!('studioEmail' in data) || isStr(data.studioEmail, 0, 200))
+        && (!('studioPhone' in data) || isStr(data.studioPhone, 0, 50))
+        && (!('studioAddress' in data) || isStr(data.studioAddress, 0, 400))
+        && (!('taxId' in data) || isStr(data.taxId, 0, 80))
+        && (!('logoDataUrl' in data) || isStr(data.logoDataUrl, 0, 150000))
+        && (!('defaultTerms' in data) || isStr(data.defaultTerms, 0, 2000))
+        && (!('sampleDataLoaded' in data) || data.sampleDataLoaded is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data, userId, clientId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'email', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'name', 'company', 'email', 'phone', 'address', 'currency', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == clientId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isStr(data.name, 1, 140)
+        && isStr(data.email, 3, 200)
+        && isCurrency(data.currency)
+        && data.status in ['active', 'inactive', 'lead']
+        && (!('company' in data) || isStr(data.company, 0, 140))
+        && (!('phone' in data) || isStr(data.phone, 0, 50))
+        && (!('address' in data) || isStr(data.address, 0, 400))
+        && (!('notes' in data) || isStr(data.notes, 0, 2000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data, userId, projectId) {
+      return data.keys().hasAll(['id', 'userId', 'clientId', 'name', 'budget', 'currency', 'startDate', 'deadline', 'priority', 'status', 'progress', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'clientId', 'name', 'description', 'budget', 'currency', 'startDate', 'deadline', 'priority', 'status', 'progress', 'createdAt', 'updatedAt'])
+        && data.id == projectId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.clientId)
+        && isStr(data.name, 1, 160)
+        && (!('description' in data) || isStr(data.description, 0, 4000))
+        && isNum(data.budget, 0, 100000000)
+        && isCurrency(data.currency)
+        && isDateStr(data.startDate)
+        && isDateStr(data.deadline)
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.status in ['planning', 'in_progress', 'review', 'completed', 'on_hold']
+        && isNum(data.progress, 0, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, userId, taskId) {
+      return data.keys().hasAll(['id', 'userId', 'projectId', 'title', 'dueDate', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'projectId', 'parentTaskId', 'title', 'description', 'dueDate', 'priority', 'status', 'completedDate', 'createdAt', 'updatedAt'])
+        && data.id == taskId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.projectId)
+        && (!('parentTaskId' in data) || isStr(data.parentTaskId, 0, 128))
+        && isStr(data.title, 1, 200)
+        && (!('description' in data) || isStr(data.description, 0, 2000))
+        && isDateStr(data.dueDate)
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.status in ['todo', 'in_progress', 'done']
+        && (!('completedDate' in data) || isStr(data.completedDate, 0, 10))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProposal(data, userId, proposalId) {
+      return data.keys().hasAll(['id', 'userId', 'clientId', 'proposalNumber', 'title', 'scopeOfWork', 'deliverables', 'timeline', 'terms', 'currency', 'totalAmount', 'expirationDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'clientId', 'proposalNumber', 'title', 'scopeOfWork', 'deliverables', 'timeline', 'terms', 'currency', 'totalAmount', 'expirationDate', 'status', 'createdAt', 'updatedAt'])
+        && data.id == proposalId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.clientId)
+        && isStr(data.proposalNumber, 1, 40)
+        && isStr(data.title, 1, 180)
+        && isStr(data.scopeOfWork, 0, 6000)
+        && data.deliverables is list
+        && data.deliverables.size() <= 25
+        && (data.deliverables.size() == 0 || isStr(data.deliverables[0], 1, 240))
+        && isStr(data.timeline, 0, 1000)
+        && isStr(data.terms, 0, 4000)
+        && isCurrency(data.currency)
+        && isNum(data.totalAmount, 0, 100000000)
+        && isDateStr(data.expirationDate)
+        && data.status in ['draft', 'sent', 'accepted', 'rejected', 'expired']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProposalItem(data, userId, proposalId, itemId) {
+      return data.keys().hasAll(['id', 'userId', 'proposalId', 'description', 'quantity', 'unitPrice', 'lineTotal', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'proposalId', 'description', 'quantity', 'unitPrice', 'lineTotal', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.id == itemId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.proposalId == proposalId
+        && isStr(data.description, 1, 300)
+        && isNum(data.quantity, 0.01, 1000000)
+        && isNum(data.unitPrice, 0, 100000000)
+        && isNum(data.lineTotal, 0, 100000000)
+        && isNum(data.sortOrder, 0, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data, userId, invoiceId) {
+      return data.keys().hasAll(['id', 'userId', 'clientId', 'invoiceNumber', 'issueDate', 'dueDate', 'currency', 'taxRate', 'subtotal', 'taxAmount', 'totalAmount', 'amountPaid', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'clientId', 'projectId', 'invoiceNumber', 'issueDate', 'dueDate', 'currency', 'taxRate', 'subtotal', 'taxAmount', 'totalAmount', 'amountPaid', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == invoiceId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.clientId)
+        && (!('projectId' in data) || isStr(data.projectId, 0, 128))
+        && isStr(data.invoiceNumber, 1, 40)
+        && isDateStr(data.issueDate)
+        && isDateStr(data.dueDate)
+        && isCurrency(data.currency)
+        && isNum(data.taxRate, 0, 100)
+        && isNum(data.subtotal, 0, 100000000)
+        && isNum(data.taxAmount, 0, 100000000)
+        && isNum(data.totalAmount, 0, 100000000)
+        && isNum(data.amountPaid, 0, 100000000)
+        && data.status in ['unpaid', 'partially_paid', 'paid', 'overdue']
+        && (!('notes' in data) || isStr(data.notes, 0, 2000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoiceItem(data, userId, invoiceId, itemId) {
+      return data.keys().hasAll(['id', 'userId', 'invoiceId', 'description', 'quantity', 'unitPrice', 'lineTotal', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'invoiceId', 'description', 'quantity', 'unitPrice', 'lineTotal', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.id == itemId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.invoiceId == invoiceId
+        && isStr(data.description, 1, 300)
+        && isNum(data.quantity, 0.01, 1000000)
+        && isNum(data.unitPrice, 0, 100000000)
+        && isNum(data.lineTotal, 0, 100000000)
+        && isNum(data.sortOrder, 0, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data, userId, paymentId) {
+      return data.keys().hasAll(['id', 'userId', 'invoiceId', 'clientId', 'amount', 'currency', 'paymentDate', 'method', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'invoiceId', 'clientId', 'amount', 'currency', 'paymentDate', 'method', 'reference', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == paymentId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.invoiceId)
+        && isValidId(data.clientId)
+        && isNum(data.amount, 0.01, 100000000)
+        && isCurrency(data.currency)
+        && isDateStr(data.paymentDate)
+        && data.method in ['bank_transfer', 'card', 'paypal', 'stripe', 'cash', 'other']
+        && (!('reference' in data) || isStr(data.reference, 0, 120))
+        && (!('notes' in data) || isStr(data.notes, 0, 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, userId, notificationId) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'title', 'message', 'entityType', 'entityId', 'isRead', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'type', 'title', 'message', 'entityType', 'entityId', 'isRead', 'createdAt', 'updatedAt'])
+        && data.id == notificationId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.type in ['deadline', 'overdue_invoice', 'proposal_expiring', 'payment_received', 'system']
+        && isStr(data.title, 1, 140)
+        && isStr(data.message, 1, 400)
+        && isStr(data.entityType, 1, 40)
+        && isStr(data.entityId, 1, 128)
+        && data.isRead is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data, userId, activityId) {
+      return data.keys().hasAll(['id', 'userId', 'action', 'entityType', 'entityId', 'summary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'action', 'entityType', 'entityId', 'summary', 'createdAt', 'updatedAt'])
+        && data.id == activityId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isStr(data.action, 1, 60)
+        && isStr(data.entityType, 1, 40)
+        && isStr(data.entityId, 1, 128)
+        && isStr(data.summary, 1, 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // User Root & Subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'fullName', 'photoUrl', 'studioName', 'studioEmail', 'studioPhone', 'studioAddress', 'taxId', 'logoDataUrl', 'defaultCurrency', 'defaultTaxRate', 'invoicePrefix', 'defaultTerms', 'sampleDataLoaded', 'updatedAt']);
+      allow delete: if false;
+
+      match /clients/{clientId} {
+        allow get: if isValidId(userId) && isValidId(clientId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(clientId) && isOwner(userId)
+          && isValidClient(incoming(), userId, clientId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(clientId) && isOwner(userId)
+          && isValidClient(incoming(), userId, clientId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'currency', 'status', 'notes', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(clientId) && isOwner(userId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(projectId) && isOwner(userId)
+          && isValidProject(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && clientExists(userId, incoming().clientId);
+        allow update: if isValidId(userId) && isValidId(projectId) && isOwner(userId)
+          && isValidProject(incoming(), userId, projectId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'updatedAt']) ||
+            (clientExists(userId, incoming().clientId) && incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'name', 'description', 'budget', 'currency', 'startDate', 'deadline', 'priority', 'status', 'progress', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(taskId) && isOwner(userId)
+          && isValidTask(incoming(), userId, taskId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && projectExists(userId, incoming().projectId);
+        allow update: if isValidId(userId) && isValidId(taskId) && isOwner(userId)
+          && isValidTask(incoming(), userId, taskId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedDate', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'parentTaskId', 'title', 'description', 'dueDate', 'priority', 'status', 'completedDate', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+      }
+
+      match /proposals/{proposalId} {
+        allow get: if isValidId(userId) && isValidId(proposalId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(proposalId) && isOwner(userId)
+          && isValidProposal(incoming(), userId, proposalId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && clientExists(userId, incoming().clientId);
+        allow update: if isValidId(userId) && isValidId(proposalId) && isOwner(userId)
+          && isValidProposal(incoming(), userId, proposalId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            (!(existing().status in ['accepted', 'rejected']) && incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'proposalNumber', 'title', 'scopeOfWork', 'deliverables', 'timeline', 'terms', 'currency', 'totalAmount', 'expirationDate', 'status', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(proposalId) && isOwner(userId);
+
+        match /items/{itemId} {
+          allow get: if isValidId(userId) && isValidId(proposalId) && isValidId(itemId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(proposalId) && isValidId(itemId) && isOwner(userId)
+            && isValidProposalItem(incoming(), userId, proposalId, itemId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && proposalExists(userId, proposalId);
+          allow update: if isValidId(userId) && isValidId(proposalId) && isValidId(itemId) && isOwner(userId)
+            && isValidProposalItem(incoming(), userId, proposalId, itemId)
+            && incoming().id == existing().id
+            && incoming().userId == existing().userId
+            && incoming().proposalId == existing().proposalId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'quantity', 'unitPrice', 'lineTotal', 'sortOrder', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidId(proposalId) && isValidId(itemId) && isOwner(userId);
+        }
+      }
+
+      match /invoices/{invoiceId} {
+        allow get: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId)
+          && isValidInvoice(incoming(), userId, invoiceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && clientExists(userId, incoming().clientId);
+        allow update: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId)
+          && isValidInvoice(incoming(), userId, invoiceId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'status', 'updatedAt']) ||
+            (existing().status != 'paid' && incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'projectId', 'invoiceNumber', 'issueDate', 'dueDate', 'currency', 'taxRate', 'subtotal', 'taxAmount', 'totalAmount', 'amountPaid', 'status', 'notes', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(invoiceId) && isOwner(userId);
+
+        match /items/{itemId} {
+          allow get: if isValidId(userId) && isValidId(invoiceId) && isValidId(itemId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(invoiceId) && isValidId(itemId) && isOwner(userId)
+            && isValidInvoiceItem(incoming(), userId, invoiceId, itemId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && invoiceExists(userId, invoiceId);
+          allow update: if isValidId(userId) && isValidId(invoiceId) && isValidId(itemId) && isOwner(userId)
+            && isValidInvoiceItem(incoming(), userId, invoiceId, itemId)
+            && incoming().id == existing().id
+            && incoming().userId == existing().userId
+            && incoming().invoiceId == existing().invoiceId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'quantity', 'unitPrice', 'lineTotal', 'sortOrder', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidId(invoiceId) && isValidId(itemId) && isOwner(userId);
+        }
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(userId) && isValidId(paymentId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(paymentId) && isOwner(userId)
+          && isValidPayment(incoming(), userId, paymentId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && invoiceExists(userId, incoming().invoiceId)
+          && clientExists(userId, incoming().clientId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(paymentId) && isOwner(userId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(notificationId) && isOwner(userId)
+          && isValidNotification(incoming(), userId, notificationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(notificationId) && isOwner(userId)
+          && isValidNotification(incoming(), userId, notificationId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+      }
+
+      match /activities/{activityId} {
+        allow get: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(activityId) && isOwner(userId)
+          && isValidActivity(incoming(), userId, activityId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+      }
+    }
+  }
+}

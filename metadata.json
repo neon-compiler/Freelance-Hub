@@ -1,0 +1,6 @@
+{
+  "name": "FreelanceHub",
+  "description": "All-in-one freelance business management platform for clients, projects, tasks, proposals, invoices, payments, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
